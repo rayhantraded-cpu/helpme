@@ -15,13 +15,25 @@ DB_FILE_NAME = "personal_assistant_v5.db"
 
 
 def get_storage_path() -> Path:
-    cwd = Path(os.getcwd())
-    app_dir = cwd / APP_DIR_NAME
-    try:
-        app_dir.mkdir(parents=True, exist_ok=True)
-        return app_dir
-    except Exception:
-        return cwd
+    """اختيار مسار تخزين ثابت قدر الإمكان مع fallback آمن دون أي انهيار."""
+    candidates = []
+    for env_var in ("FLET_APP_STORAGE_DATA", "ANDROID_DATA", "HOME"):
+        val = os.environ.get(env_var)
+        if val:
+            candidates.append(Path(val) / APP_DIR_NAME)
+    candidates.append(Path(os.getcwd()) / APP_DIR_NAME)
+
+    for folder in candidates:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            test_file = folder / ".write_test"
+            test_file.write_text("ok", encoding="utf-8")
+            test_file.unlink(missing_ok=True)
+            return folder
+        except Exception:
+            continue
+
+    return Path(os.getcwd())
 
 
 DB_NAME = str(get_storage_path() / DB_FILE_NAME)
@@ -116,7 +128,6 @@ def init_db():
         """
         )
 
-        # الوحدات الافتراضية
         default_units = [
             "مبلغ مقطوع",
             "كيلو",
@@ -129,7 +140,6 @@ def init_db():
         for u in default_units:
             conn.execute("INSERT OR IGNORE INTO units (name) VALUES (?)", (u,))
 
-        # تهيئة المهام الروتينية الافتراضية مرة واحدة فقط (بعناوين نظيفة بدون تكرار لفظي)
         seeded_tasks = conn.execute(
             "SELECT value FROM app_state WHERE key = 'default_tasks_seeded_v5'"
         ).fetchone()
@@ -152,7 +162,7 @@ def init_db():
                     "",
                 ),
                 (
-                    "أداء صلاة النافلة (4 ركعات)",
+                    "أداء صلاة النافلة (4 نوافل)",
                     "",
                     "يومية",
                     "🕊️ مهام روحية",
@@ -320,7 +330,6 @@ def init_db():
                 "INSERT OR REPLACE INTO app_state(key, value) VALUES('default_tasks_seeded_v5', '1')"
             )
 
-        # بنود المصروفات الافتراضية إذا كان الجدول فارغاً
         exp_count = conn.execute(
             "SELECT COUNT(*) as c FROM expense_items"
         ).fetchone()["c"]
@@ -343,7 +352,6 @@ def init_db():
 
 
 def ensure_daily_rollover():
-    """إعادة ضبط تلقائية لبداية اليوم الجديد مع بقاء السجل محفوظاً في task_logs."""
     today_str = datetime.date.today().isoformat()
     with connect_db() as conn:
         last_active = conn.execute(
@@ -444,10 +452,11 @@ def main(page: ft.Page):
         def send_to_whatsapp(text_content: str, phone: str = ""):
             encoded = urllib.parse.quote(text_content)
             clean_phone = "".join(ch for ch in (phone or "") if ch.isdigit())
-            if clean_phone:
-                wa_url = f"https://wa.me/{clean_phone}?text={encoded}"
-            else:
-                wa_url = f"https://wa.me/?text={encoded}"
+            wa_url = (
+                f"https://wa.me/{clean_phone}?text={encoded}"
+                if clean_phone
+                else f"https://wa.me/?text={encoded}"
+            )
             page.set_clipboard(text_content)
             page.launch_url(wa_url)
             page.open(
@@ -1076,7 +1085,7 @@ def main(page: ft.Page):
             ],
         )
 
-        # --- الديون (الاسم + الجوال + الاستحقاق + أزرار التواصل والتأجيل) ---
+        # --- الديون ---
         debt_state = {"type": "ON_ME"}
         debt_amount_input = ft.TextField(
             label="مبلغ الدين", keyboard_type=ft.KeyboardType.NUMBER
@@ -1176,7 +1185,6 @@ def main(page: ft.Page):
                 debt_person_input.label = "اسم الشخص الذي عليه الدين (المدين)"
             page.open(debt_dialog)
 
-        # --- نافذة إشعار استحقاق الديون عند فتح التطبيق ---
         due_debts_col = ft.Column(
             spacing=8, scroll=ft.ScrollMode.AUTO, height=280
         )
@@ -1544,7 +1552,7 @@ def main(page: ft.Page):
                 achieved = done_by_task.get(t["id"], 0)
                 line = (
                     f"- [{t['period']} | {t['category']}] {t['title']}: "
-                    f"المسجل في الفترة={achieved} (الهدف اليومي={t['daily_target']})"
+                    f"المسجل في الفترة={achieved} (الهدف={t['daily_target']})"
                 )
                 if t["flexible_habit"]:
                     line += (
@@ -1568,7 +1576,7 @@ def main(page: ft.Page):
                 "شهري": "تجميع أداء المهام اليومية والأسبوعية والشهرية والعادات المرنة والمصروفات خلال الشهر.",
             }.get(scope, "")
 
-            prompt = (
+            return (
                 f"أنت مستشار تطوير ذات وانضباط مالي وتحليل سلوكي.\n"
                 f"المطلوب ({scope} — من {start_d} إلى {end_d}): {scope_instruction}\n\n"
                 f"1) ملخص الإنجاز:\n"
@@ -1590,7 +1598,6 @@ def main(page: ft.Page):
                 "- ملاحظات ونصائح عملية مختصرة وقابلة للتطبيق.\n"
                 "- مقترحات محددة لتحسين المهام أو تعديل الحد الأدنى أو السقوف المالية دون إرهاق."
             )
-            return prompt
 
         def generate_report_content(report_scope: str, domain: str):
             report_view_col.controls.clear()
@@ -1648,7 +1655,7 @@ def main(page: ft.Page):
                             " [حد أدنى]" if lg["mode"] == "MIN" else ""
                         )
                         lines.append(
-                            f"- [{lg['period']}] {lg['title']}{mode_tag} (+{lg['units_done']}){sched_info}"
+                            f"- {lg['title']}{mode_tag} (+{lg['units_done']}){sched_info}"
                         )
                         if lg["note"]:
                             lines.append(f"   ملاحظة: {lg['note']}")
@@ -1808,7 +1815,7 @@ def main(page: ft.Page):
             report_view_col.controls.append(ft.Divider())
             report_view_col.controls.append(
                 ft.Text(
-                    "🤖 برومبت جاهز للذكاء الاصطناعي (يجمع المهام والمصروفات لتحليل الأنماط واقتراح التحسين):",
+                    "🤖 برومبت جاهز للذكاء الاصطناعي:",
                     weight=ft.FontWeight.BOLD,
                     size=12,
                     color=ft.colors.INDIGO_900,
@@ -1827,13 +1834,8 @@ def main(page: ft.Page):
             page.update()
 
         def copy_only_ai_prompt(e):
-            today = datetime.date.today()
             sat_str, fri_str = get_saturday_week_range()
-            month_start, _ = get_month_range()
-            # يصدّر برومبتاً شاملاً حسب التقرير المفتوح حالياً
-            prompt_txt = build_ai_prompt_text(
-                "أسبوعي", sat_str, fri_str
-            )
+            prompt_txt = build_ai_prompt_text("أسبوعي", sat_str, fri_str)
             page.set_clipboard(prompt_txt)
             page.open(
                 ft.SnackBar(
@@ -1906,7 +1908,7 @@ def main(page: ft.Page):
             page.open(unified_reports_sheet)
 
         # =================================================================
-        # إدارة المهام: إضافة / تعديل / +1 / حد أدنى / ملاحظة / أولويات اليوم
+        # إدارة المهام + قائمة الإنجاز المنبثقة (AlertDialog) + أولويات قابلة للتأكيد
         # =================================================================
         def get_task_completed_today(task_id: int) -> int:
             today_str = datetime.date.today().isoformat()
@@ -1916,6 +1918,127 @@ def main(page: ft.Page):
                     (task_id, today_str),
                 ).fetchone()
                 return int(r["s"] or 0)
+
+        popup_tasks_col = ft.Column(
+            spacing=8, scroll=ft.ScrollMode.AUTO, height=340
+        )
+
+        def refresh_popup_checklist():
+            popup_tasks_col.controls.clear()
+            today_str = datetime.date.today().isoformat()
+            with connect_db() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM tasks
+                    WHERE period = 'يومية'
+                       OR (has_schedule = 1 AND scheduled_date = ?)
+                    ORDER BY is_priority DESC, id ASC
+                """,
+                    (today_str,),
+                ).fetchall()
+
+            if not rows:
+                popup_tasks_col.controls.append(
+                    ft.Text(
+                        "لا توجد مهام لليوم.", color=ft.colors.GREY_600
+                    )
+                )
+            else:
+                for r in rows:
+                    t_dict = dict(r)
+                    target = max(1, int(t_dict["daily_target"] or 1))
+                    done_today = get_task_completed_today(t_dict["id"])
+                    remaining = max(0, target - done_today)
+                    is_done = remaining == 0
+
+                    # تاريخ الإنجاز يظهر فقط إذا كان للمهمة وقت/تاريخ محدد وتم إنجازها
+                    done_date_str = ""
+                    if t_dict["has_schedule"] and done_today > 0:
+                        with connect_db() as c2:
+                            last_lg = c2.execute(
+                                "SELECT log_date, log_time FROM task_logs WHERE task_id = ? AND log_date = ? ORDER BY id DESC LIMIT 1",
+                                (t_dict["id"], today_str),
+                            ).fetchone()
+                            if last_lg:
+                                done_date_str = (
+                                    f" | أُنجز: {last_lg['log_date']} {last_lg['log_time']}"
+                                )
+
+                    rem_label = (
+                        f"منجز {done_today} — متبقي {remaining}{done_date_str}"
+                        if not is_done
+                        else f"مكتمل ({done_today}/{target}){done_date_str} ✅"
+                    )
+
+                    popup_tasks_col.controls.append(
+                        ft.Container(
+                            bgcolor=ft.colors.GREEN_50
+                            if is_done
+                            else ft.colors.BLUE_50,
+                            padding=8,
+                            border_radius=8,
+                            content=ft.Row(
+                                [
+                                    ft.Column(
+                                        [
+                                            ft.Text(
+                                                t_dict["title"],
+                                                weight=ft.FontWeight.BOLD,
+                                                size=13,
+                                                color=ft.colors.BLUE_900,
+                                            ),
+                                            ft.Text(
+                                                rem_label,
+                                                size=11,
+                                                color=ft.colors.GREEN_800
+                                                if is_done
+                                                else ft.colors.BLUE_800,
+                                            ),
+                                        ],
+                                        spacing=2,
+                                        expand=True,
+                                    ),
+                                    ft.ElevatedButton(
+                                        "+1",
+                                        bgcolor=ft.colors.BLUE_700,
+                                        color=ft.colors.WHITE,
+                                        on_click=lambda e, tid=t_dict[
+                                            "id"
+                                        ]: increment_task_progress(tid, "FULL"),
+                                    ),
+                                ],
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            ),
+                        )
+                    )
+            page.update()
+
+        completion_popup_dialog = ft.AlertDialog(
+            title=ft.Text(
+                "✅ قائمة تأكيد الإنجاز", color=ft.colors.BLUE_900
+            ),
+            content=popup_tasks_col,
+            actions=[
+                ft.TextButton(
+                    "إغلاق",
+                    on_click=lambda e: page.close(completion_popup_dialog),
+                )
+            ],
+        )
+
+        def open_completion_popup(e):
+            refresh_popup_checklist()
+            page.open(completion_popup_dialog)
+
+        def refresh_all_task_views():
+            refresh_category_tasks_view()
+            refresh_priority_bar()
+            refresh_popup_checklist()
+            idx = tabs.selected_index
+            period_map = {0: "يومية", 1: "أسبوعية", 2: "شهرية"}
+            if idx in period_map:
+                tabs.tabs[idx].content = build_vertical_menu(period_map[idx])
+            page.update()
 
         def increment_task_progress(task_id: int, mode: str = "FULL"):
             today_str = datetime.date.today().isoformat()
@@ -1936,14 +2059,13 @@ def main(page: ft.Page):
             pts = get_points() + (10 if mode == "FULL" else 5)
             set_points(pts)
             points_text.value = f"{pts} نقطة"
-            refresh_category_tasks_view()
-            refresh_priority_bar()
+            refresh_all_task_views()
             page.open(
                 ft.SnackBar(
                     content=ft.Text(
-                        "🌟 تم تسجيل إنجاز كامل (+1)"
+                        "🌟 تم تأكيد الإنجاز (+1)"
                         if mode == "FULL"
-                        else "🛡️ تم تسجيل الإنجاز بالحد الأدنى بنجاح"
+                        else "🛡️ تم تأكيد الإنجاز بالحد الأدنى"
                     )
                 )
             )
@@ -1968,7 +2090,7 @@ def main(page: ft.Page):
                         page.open(
                             ft.SnackBar(
                                 content=ft.Text(
-                                    "يمكن اختيار 3 مهام كأولوية يومية كحد أقصى؛ أزل نجمة من مهمة أخرى أولاً."
+                                    "يمكن اختيار 3 مهام كأولوية يومية كحد أقصى."
                                 )
                             )
                         )
@@ -1977,8 +2099,7 @@ def main(page: ft.Page):
                         "UPDATE tasks SET is_priority = 1 WHERE id = ?",
                         (task_id,),
                     )
-            refresh_category_tasks_view()
-            refresh_priority_bar()
+            refresh_all_task_views()
 
         priority_bar_col = ft.Column(spacing=4)
 
@@ -1990,26 +2111,51 @@ def main(page: ft.Page):
                 ).fetchall()
             if not prio_tasks:
                 return
-            chips = []
+            cards = []
             for pt in prio_tasks:
                 done_today = get_task_completed_today(pt["id"])
                 target = max(1, int(pt["daily_target"] or 1))
-                chips.append(
+                is_done = done_today >= target
+                cards.append(
                     ft.Container(
-                        content=ft.Text(
-                            f"⭐ {pt['title']} ({done_today}/{target})",
-                            size=11,
-                            weight=ft.FontWeight.BOLD,
-                            color=ft.colors.BLUE_900,
-                        ),
-                        bgcolor=ft.colors.AMBER_50,
-                        padding=ft.padding.symmetric(horizontal=8, vertical=4),
+                        bgcolor=ft.colors.GREEN_50
+                        if is_done
+                        else ft.colors.AMBER_50,
+                        padding=ft.padding.symmetric(horizontal=8, vertical=3),
                         border_radius=8,
-                        border=ft.border.all(1, ft.colors.AMBER_200),
+                        border=ft.border.all(
+                            1,
+                            ft.colors.GREEN_300
+                            if is_done
+                            else ft.colors.AMBER_200,
+                        ),
+                        content=ft.Row(
+                            [
+                                ft.Text(
+                                    f"⭐ {pt['title']} ({done_today}/{target})",
+                                    size=11,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=ft.colors.BLUE_900,
+                                ),
+                                ft.ElevatedButton(
+                                    "+1",
+                                    bgcolor=ft.colors.GREEN_700
+                                    if is_done
+                                    else ft.colors.BLUE_700,
+                                    color=ft.colors.WHITE,
+                                    height=26,
+                                    on_click=lambda e, tid=pt[
+                                        "id"
+                                    ]: increment_task_progress(tid, "FULL"),
+                                ),
+                            ],
+                            spacing=4,
+                            tight=True,
+                        ),
                     )
                 )
             priority_bar_col.controls.append(
-                ft.Row(chips, wrap=True, spacing=6)
+                ft.Row(cards, wrap=True, spacing=6)
             )
             page.update()
 
@@ -2240,8 +2386,7 @@ def main(page: ft.Page):
                     msg = "تم تحديث المهمة بنجاح!"
 
             page.close(add_task_dialog)
-            refresh_category_tasks_view()
-            refresh_priority_bar()
+            refresh_all_task_views()
             page.open(ft.SnackBar(content=ft.Text(msg)))
 
         add_task_dialog = ft.AlertDialog(
@@ -2340,7 +2485,6 @@ def main(page: ft.Page):
 
             with connect_db() as conn:
                 if per == "يومية":
-                    # إظهار المهام اليومية الخاصة بالفئة + المهام غير اليومية المجدولة لتاريخ اليوم فقط
                     filtered = conn.execute(
                         """
                         SELECT * FROM tasks
@@ -2382,7 +2526,6 @@ def main(page: ft.Page):
                     remaining = max(0, target - done_today)
                     progress_val = min(1.0, done_today / target)
 
-                    # تنسيق الوقت/التاريخ عند التفعيل فقط
                     schedule_badge = ""
                     if t_dict["has_schedule"]:
                         if per == "يومية" or (
@@ -2684,14 +2827,26 @@ def main(page: ft.Page):
                 [
                     ft.Row(
                         [
-                            ft.IconButton(
-                                icon=ft.icons.NOTIFICATIONS_ACTIVE,
-                                tooltip="تذكير استحقاق الديون",
-                                icon_color=ft.colors.RED_700,
-                                on_click=lambda e: (
-                                    refresh_due_debts_dialog(),
-                                    page.open(debt_reminder_dialog),
-                                ),
+                            ft.Row(
+                                [
+                                    ft.ElevatedButton(
+                                        "قائمة الإنجاز",
+                                        icon=ft.icons.CHECK_CIRCLE_OUTLINE,
+                                        bgcolor=ft.colors.GREEN_700,
+                                        color=ft.colors.WHITE,
+                                        on_click=open_completion_popup,
+                                    ),
+                                    ft.IconButton(
+                                        icon=ft.icons.NOTIFICATIONS_ACTIVE,
+                                        tooltip="تذكير استحقاق الديون",
+                                        icon_color=ft.colors.RED_700,
+                                        on_click=lambda e: (
+                                            refresh_due_debts_dialog(),
+                                            page.open(debt_reminder_dialog),
+                                        ),
+                                    ),
+                                ],
+                                spacing=4,
                             ),
                             ft.Container(
                                 content=ft.Row(
@@ -2829,7 +2984,6 @@ def main(page: ft.Page):
         refresh_priority_bar()
         page.add(motivation_header, tabs, bottom_reports_bar)
 
-        # إشعار استحقاق الديون تلقائياً عند فتح التطبيق إذا وُجدت ديون مستحقة أو قريبة
         if get_due_debts_rows():
             refresh_due_debts_dialog()
             page.open(debt_reminder_dialog)
